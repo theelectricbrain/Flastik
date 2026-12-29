@@ -434,3 +434,267 @@ def test_robots_txt_with_sitemap_only(tmp_path):
     content = (tmp_path / "site" / "robots.txt").read_text()
     assert "User-agent: *" in content
     assert "Sitemap: https://example.com/sitemap.xml" in content
+
+
+# Sitemap generation (issue #4)
+SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+
+def _sitemap_locations(path, kind="url"):
+    from xml.etree import ElementTree
+
+    root = ElementTree.parse(path).getroot()
+    return [element.text for element in root.findall(f"sm:{kind}/sm:loc", SITEMAP_NS)]
+
+
+def test_sitemap_lists_regular_and_generated_pages_and_updates_robots(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    @website.route("/posts/<string:slug>/", slug=["one", "two"])
+    def post(slug):
+        return slug
+
+    website.sitemap("https://example.com/project")
+    website.robots()
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/project/index.html",
+        "https://example.com/project/posts/one/index.html",
+        "https://example.com/project/posts/two/index.html",
+    ]
+    assert (
+        "Sitemap: https://example.com/project/sitemap.xml"
+        in (dest / "robots.txt").read_text()
+    )
+
+
+def test_sitemap_filters_metadata_and_url_transform(tmp_path):
+    from xml.etree import ElementTree
+
+    website = Builder()
+
+    @website.route("/posts/<string:slug>/", slug=["public", "draft"])
+    def post(slug):
+        return slug
+
+    @website.route("/about.html")
+    def about():
+        return "about"
+
+    website.sitemap(
+        "https://example.com",
+        include=["/posts/", "/about.html"],
+        exclude=["/posts/draft/"],
+        priority={"/posts/": 0.5, "/posts/public/index.html": 0.8},
+        changefreq={"/posts/": "weekly"},
+        url_transform=lambda path: (
+            "/café/?a=1&b=2" if path.startswith("/posts/") else None
+        ),
+    )
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    root = ElementTree.parse(dest / "sitemap.xml").getroot()
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/caf%C3%A9/?a=1&b=2"
+    ]
+    entry = root.find("sm:url", SITEMAP_NS)
+    assert entry.findtext("sm:priority", namespaces=SITEMAP_NS) == "0.8"
+    assert entry.findtext("sm:changefreq", namespaces=SITEMAP_NS) == "weekly"
+    assert "&amp;" in (dest / "sitemap.xml").read_text()
+
+
+def test_sitemap_is_opt_in_and_respects_environment(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    assert not (dest / "sitemap.xml").exists()
+
+    website.sitemap("https://example.com")
+    website.build(dest=str(dest))
+    assert (dest / "sitemap.xml").exists()
+
+    website.robots(environment="staging")
+    website.build(dest=str(dest))
+    assert not (dest / "sitemap.xml").exists()
+    assert (dest / "robots.txt").read_text() == "User-agent: *\nDisallow: /\n"
+
+    website.sitemap("https://staging.example.com", environment="staging", enabled=True)
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://staging.example.com/index.html"
+    ]
+
+
+def test_sitemap_partial_build_excludes_unbuilt_and_stale_pages(tmp_path):
+    website = Builder()
+
+    @website.route("/a.html")
+    def a():
+        return "a"
+
+    @website.route("/b.html")
+    def b():
+        return "b"
+
+    dest = tmp_path / "site"
+    dest.mkdir()
+    (dest / "removed.html").write_text("no longer registered")
+    website.sitemap("https://example.com")
+    website.build(dest=str(dest), views=["a"])
+    assert _sitemap_locations(dest / "sitemap.xml") == ["https://example.com/a.html"]
+    website.build(dest=str(dest), views=["b"])
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/a.html",
+        "https://example.com/b.html",
+    ]
+
+
+def test_sitemap_index_and_cleanup_when_the_site_shrinks(tmp_path, monkeypatch):
+    import flastik.sitemap as sitemap_module
+
+    monkeypatch.setattr(sitemap_module, "MAX_URLS", 2)
+    website = Builder()
+
+    @website.route("/<string:slug>/", slug=["a", "b", "c"])
+    def page(slug):
+        return slug
+
+    website.sitemap("https://example.com")
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml", "sitemap") == [
+        "https://example.com/sitemap-1.xml",
+        "https://example.com/sitemap-2.xml",
+    ]
+    assert len(_sitemap_locations(dest / "sitemap-1.xml")) == 2
+    assert len(_sitemap_locations(dest / "sitemap-2.xml")) == 1
+    (dest / "sitemap-99.xml").write_text("manual file")
+
+    smaller = Builder()
+
+    @smaller.route("/a/")
+    def one_page():
+        return "a"
+
+    smaller.sitemap("https://example.com")
+    smaller.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/a/index.html"
+    ]
+    assert not (dest / "sitemap-1.xml").exists()
+    assert not (dest / "sitemap-2.xml").exists()
+    assert (dest / "sitemap-99.xml").read_text() == "manual file"
+
+
+def test_sitemap_protocol_url_and_byte_limits(monkeypatch):
+    from itertools import repeat
+    from xml.etree import ElementTree
+
+    import flastik.sitemap as sitemap_module
+
+    entry = sitemap_module._entry("url", "https://example.com/index.html")
+    documents = list(sitemap_module._documents("urlset", repeat(entry, 50_001)))
+    assert [len(ElementTree.fromstring(document)) for document in documents] == [
+        50_000,
+        1,
+    ]
+
+    monkeypatch.setattr(sitemap_module, "MAX_BYTES", 220)
+    documents = list(sitemap_module._documents("urlset", repeat(entry, 3)))
+    assert len(documents) > 1
+    assert all(len(document) <= 220 for document in documents)
+    assert sum(len(ElementTree.fromstring(document)) for document in documents) == 3
+
+
+@pytest.mark.parametrize(
+    "base_url", ["/relative", "ftp://example.com", "https://example.com/?q=x"]
+)
+def test_sitemap_rejects_invalid_base_urls(base_url):
+    with pytest.raises(ValueError, match="base_url"):
+        Builder().sitemap(base_url)
+
+
+@pytest.mark.parametrize(
+    "options", [{"priority": {"/": 1.1}}, {"changefreq": {"/": "sometimes"}}]
+)
+def test_sitemap_rejects_invalid_metadata(options):
+    with pytest.raises(ValueError):
+        Builder().sitemap("https://example.com", **options)
+
+
+def test_sitemap_does_not_overwrite_manual_xml(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    website.sitemap("https://example.com")
+    dest = tmp_path / "site"
+    dest.mkdir()
+    (dest / "sitemap.xml").write_text("manual")
+    with pytest.raises(ValueError, match="unmanaged sitemap"):
+        website.build(dest=str(dest))
+    assert (dest / "sitemap.xml").read_text() == "manual"
+
+
+def test_sitemap_cannot_emit_offsite_urls(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    website.sitemap(
+        "https://example.com", url_transform=lambda path: "//another.example"
+    )
+    with pytest.raises(ValueError, match="site-relative"):
+        website.build(dest=str(tmp_path / "site"))
+
+
+def test_sitemap_without_eligible_pages_removes_only_previous_generated_xml(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    website.sitemap("https://example.com")
+    website.robots()
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    assert (dest / "sitemap.xml").is_file()
+
+    website.sitemap("https://example.com", exclude=["/"])
+    website.build(dest=str(dest))
+    assert not (dest / "sitemap.xml").exists()
+    assert "Sitemap:" not in (dest / "robots.txt").read_text()
+
+
+def test_sitemap_preserves_explicit_robots_override_and_encodes_base_path(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    website.sitemap("https://exämple.net/目录/")
+    website.robots(sitemap="https://example.com/custom.xml")
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://xn--exmple-cua.net/%E7%9B%AE%E5%BD%95/index.html"
+    ]
+    assert (
+        "Sitemap: https://example.com/custom.xml" in (dest / "robots.txt").read_text()
+    )
