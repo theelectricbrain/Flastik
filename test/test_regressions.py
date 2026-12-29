@@ -434,3 +434,145 @@ def test_robots_txt_with_sitemap_only(tmp_path):
     content = (tmp_path / "site" / "robots.txt").read_text()
     assert "User-agent: *" in content
     assert "Sitemap: https://example.com/sitemap.xml" in content
+
+
+def test_sitemap_generated_for_all_pages(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    @website.route("/about/index.html")
+    def about():
+        return "about"
+
+    @website.route("/<string:section>/index.html", section=["posts", "notes"])
+    def section(section):
+        return section
+
+    website.sitemap(base_url="https://example.com/")
+    website.build(dest=str(tmp_path / "site"))
+
+    sitemap_path = tmp_path / "site" / "sitemap.xml"
+    assert sitemap_path.is_file()
+    content = sitemap_path.read_text()
+    assert '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' in content
+    assert "<loc>https://example.com/</loc>" in content
+    assert "<loc>https://example.com/about/</loc>" in content
+    assert "<loc>https://example.com/posts/</loc>" in content
+    assert "<loc>https://example.com/notes/</loc>" in content
+
+
+def test_sitemap_include_exclude_and_directives(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    @website.route("/posts/one.html")
+    def post_one():
+        return "one"
+
+    @website.route("/posts/two.html")
+    def post_two():
+        return "two"
+
+    @website.route("/drafts/wip.html")
+    def draft():
+        return "wip"
+
+    website.sitemap(
+        base_url="https://example.com",
+        include=["/posts/", "/index.html"],
+        exclude=["/posts/two.html"],
+        priority={"/posts/": 0.8, "/index.html": 0.5},
+        changefreq={"/posts/": "daily", "/index.html": "weekly"},
+    )
+    website.build(dest=str(tmp_path / "site"))
+
+    content = (tmp_path / "site" / "sitemap.xml").read_text()
+    assert "<loc>https://example.com/</loc>" in content
+    assert "<loc>https://example.com/posts/one.html</loc>" in content
+    assert "<loc>https://example.com/posts/two.html</loc>" not in content
+    assert "<loc>https://example.com/drafts/wip.html</loc>" not in content
+    assert "<changefreq>weekly</changefreq>" in content
+    assert "<changefreq>daily</changefreq>" in content
+    assert "<priority>0.8</priority>" in content
+    assert "<priority>0.5</priority>" in content
+
+
+def test_sitemap_not_generated_in_development_or_staging(tmp_path):
+    for environment in ("development", "staging"):
+        website = Builder()
+
+        @website.route("/index.html")
+        def home():
+            return "hello"
+
+        website.sitemap(base_url="https://example.com", environment=environment)
+        website.build(dest=str(tmp_path / environment))
+
+        assert not (tmp_path / environment / "sitemap.xml").exists()
+
+
+def test_sitemap_index_when_exceeding_max_urls(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    @website.route("/about/index.html")
+    def about():
+        return "about"
+
+    @website.route("/contact/index.html")
+    def contact():
+        return "contact"
+
+    website.sitemap(base_url="https://example.com", max_urls=2)
+    website.build(dest=str(tmp_path / "site"))
+
+    index = (tmp_path / "site" / "sitemap.xml").read_text()
+    assert '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' in index
+    assert "<loc>https://example.com/sitemap-1.xml</loc>" in index
+    assert "<loc>https://example.com/sitemap-2.xml</loc>" in index
+    assert not (tmp_path / "site" / "sitemap-3.xml").exists()
+    first = (tmp_path / "site" / "sitemap-1.xml").read_text()
+    second = (tmp_path / "site" / "sitemap-2.xml").read_text()
+    assert first.count("<url>") == 2
+    assert second.count("<url>") == 1
+
+
+def test_robots_txt_uses_generated_sitemap_url(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    website.robots()
+    website.sitemap(base_url="https://example.com")
+    website.build(dest=str(tmp_path / "site"))
+
+    content = (tmp_path / "site" / "robots.txt").read_text()
+    assert "Sitemap: https://example.com/sitemap.xml" in content
+
+
+def test_sitemap_validation_errors(tmp_path):
+    website = Builder()
+
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="example.com")
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="https://example.com", filename="../sitemap.xml")
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="https://example.com", max_urls=0)
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="https://example.com", priority={"/": 1.5})
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="https://example.com", priority={"/": "high"})
+    with pytest.raises(flastik.FlastikError):
+        website.sitemap(base_url="https://example.com", changefreq={"/": "often"})

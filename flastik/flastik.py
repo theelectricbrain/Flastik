@@ -4,6 +4,7 @@ Flastik - A Flask-like Tiny-framework for static websites.
 """
 
 # Imports
+import fnmatch
 import itertools
 import logging
 import os
@@ -13,6 +14,7 @@ import sys
 from functools import wraps
 from typing import ClassVar
 from uuid import uuid4
+from xml.sax.saxutils import escape as xml_escape
 
 from docutils.core import publish_parts
 from jinja2 import Environment, FileSystemLoader
@@ -111,6 +113,7 @@ class Builder:
         self.routes = []
         self.current_route = None
         self._robots_config = None
+        self._sitemap_config = None
         # - Register as the current Builder
         Builder.instance.append(self)
         # - Backend attributes
@@ -415,6 +418,13 @@ class Builder:
             lines.append("")
 
         sitemap = config.get("sitemap")
+        if not sitemap and self._sitemap_config is not None:
+            sitemap_env = self._sitemap_config.get("environment")
+            if sitemap_env not in ("development", "staging"):
+                sitemap = (
+                    f"{self._sitemap_config['base_url']}/"
+                    f"{self._sitemap_config['filename']}"
+                )
         if sitemap:
             lines.append(f"Sitemap: {sitemap}")
             lines.append("")
@@ -428,6 +438,228 @@ class Builder:
             f.write(robots_content)
         os.chmod(robots_path, self.html_umask)
         log.info("Generated robots.txt")
+
+    def sitemap(
+        self,
+        base_url,
+        include=None,
+        exclude=None,
+        priority=None,
+        changefreq=None,
+        environment=None,
+        filename="sitemap.xml",
+        max_urls=50000,
+    ):
+        """
+        Configures automatic sitemap.xml generation at build time.
+
+        Args:
+            base_url: absolute URL of the website, str.
+                Ex.: "https://example.com"
+
+        Keyword Args:
+            include: URL path patterns to include, list[str].
+                If None (default): every generated HTML page is included.
+                Patterns ending with "/" match a path prefix, other patterns
+                are matched with fnmatch (e.g. "/posts/*").
+            exclude: URL path patterns to exclude, list[str].
+            priority: URL path pattern to sitemap priority mapping, dict.
+                Priorities must be between 0.0 and 1.0.
+            changefreq: URL path pattern to change frequency mapping, dict.
+                Frequencies must be one of "always", "hourly", "daily",
+                "weekly", "monthly", "yearly" or "never".
+            environment: build environment, str.
+                In "development" or "staging" no sitemap is generated.
+            filename: name of the generated sitemap file, str.
+                Default: "sitemap.xml".
+            max_urls: maximum number of URLs per sitemap file, int.
+                Above that limit a sitemap index and numbered sitemap files
+                are generated. Default: 50000.
+        """
+        if not isinstance(base_url, str) or not base_url.startswith(
+            ("http://", "https://")
+        ):
+            msg = (
+                f"'{base_url}' is not a valid sitemap base URL. "
+                "Use an absolute http(s) URL."
+            )
+            log.error(msg)
+            raise FlastikError(msg)
+        if (
+            not filename
+            or "/" in filename
+            or "\\" in filename
+            or not filename.endswith(".xml")
+        ):
+            msg = f"'{filename}' is not a valid sitemap file name."
+            log.error(msg)
+            raise FlastikError(msg)
+        if not isinstance(max_urls, int) or max_urls < 1:
+            msg = (
+                f"'{max_urls}' is not a valid max_urls value. "
+                "Must be a positive integer."
+            )
+            log.error(msg)
+            raise FlastikError(msg)
+        priority = dict(priority) if priority else {}
+        for pattern, value in priority.items():
+            try:
+                priority[pattern] = float(value)
+            except (TypeError, ValueError) as err:
+                msg = f"'{value}' is not a valid sitemap priority for '{pattern}'."
+                log.error(msg)
+                raise FlastikError(msg) from err
+            if not 0.0 <= priority[pattern] <= 1.0:
+                msg = (
+                    f"'{value}' is not a valid sitemap priority for '{pattern}'. "
+                    "Must be between 0.0 and 1.0."
+                )
+                log.error(msg)
+                raise FlastikError(msg)
+        changefreq = dict(changefreq) if changefreq else {}
+        allowed = {"always", "hourly", "daily", "weekly", "monthly", "yearly", "never"}
+        for pattern, value in changefreq.items():
+            if value not in allowed:
+                msg = (
+                    f"'{value}' is not a valid sitemap change frequency "
+                    f"for '{pattern}'."
+                )
+                log.error(msg)
+                raise FlastikError(msg)
+        self._sitemap_config = {
+            "base_url": base_url.rstrip("/"),
+            "include": list(include) if include else None,
+            "exclude": list(exclude) if exclude else [],
+            "priority": priority,
+            "changefreq": changefreq,
+            "environment": environment,
+            "filename": filename,
+            "max_urls": max_urls,
+        }
+
+    @staticmethod
+    def _sitemap_path_matches(url_path, pattern):
+        if not pattern.startswith("/"):
+            pattern = "/" + pattern
+        if pattern.endswith("/"):
+            return url_path.startswith(pattern) or url_path == pattern.rstrip("/")
+        if any(char in pattern for char in "*?["):
+            return fnmatch.fnmatch(url_path, pattern)
+        return url_path == pattern or url_path.startswith(pattern + "/")
+
+    @classmethod
+    def _sitemap_included(cls, paths, config):
+        if any(
+            cls._sitemap_path_matches(path, pattern)
+            for path in paths
+            for pattern in config["exclude"]
+        ):
+            return False
+        if config["include"] is None:
+            return True
+        return any(
+            cls._sitemap_path_matches(path, pattern)
+            for path in paths
+            for pattern in config["include"]
+        )
+
+    @staticmethod
+    def _sitemap_directive(paths, mapping):
+        for pattern, value in mapping.items():
+            if any(
+                Builder._sitemap_path_matches(path, pattern) for path in paths
+            ):
+                return value
+        return None
+
+    def _write_sitemap_file(self, filename, content):
+        sitemap_path = os.path.join(self.dest, filename)
+        with open(sitemap_path, "w") as f:
+            f.write(content)
+        os.chmod(sitemap_path, self.html_umask)
+
+    def _generate_sitemap(self, views=None):
+        if self._sitemap_config is None:
+            return
+        config = self._sitemap_config
+        env = config["environment"]
+        if env in ("development", "staging"):
+            log.info("Sitemap not generated (environment=%s)", env)
+            return
+        if views is None:
+            views = list(self.web_pages.keys())
+        base_url = config["base_url"]
+        urls = []
+        for name in views:
+            page = self.web_pages[name]
+            route_pattern = page["route_pattern"]
+            route_vars = page["route_vars"]
+            html_name = page["html_name"]
+            if route_vars:
+                routes = [route_pattern % vv for vv in route_vars]
+            else:
+                routes = [route_pattern]
+            for route in routes:
+                route_posix = route.replace("\\", "/").strip("/")
+                rel_path = (
+                    f"{route_posix}/{html_name}" if route_posix else html_name
+                )
+                file_path = "/" + rel_path
+                if html_name == "index.html":
+                    rel_path = rel_path[: -len(html_name)]
+                url_path = "/" + rel_path
+                paths = {url_path, file_path}
+                if not self._sitemap_included(paths, config):
+                    continue
+                entry = [
+                    "  <url>",
+                    f"    <loc>{xml_escape(base_url + url_path)}</loc>",
+                ]
+                changefreq = self._sitemap_directive(
+                    paths, config["changefreq"]
+                )
+                if changefreq:
+                    entry.append(f"    <changefreq>{changefreq}</changefreq>")
+                priority = self._sitemap_directive(paths, config["priority"])
+                if priority is not None:
+                    entry.append(f"    <priority>{priority}</priority>")
+                entry.append("  </url>")
+                urls.append("\n".join(entry))
+        header = '<?xml version="1.0" encoding="UTF-8"?>\n'
+        urlset_open = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        urlset_close = "</urlset>\n"
+        filename = config["filename"]
+        max_urls = config["max_urls"]
+        if len(urls) <= max_urls:
+            body = "\n".join(urls)
+            content = header + urlset_open + (body + "\n" if body else "") + urlset_close
+            self._write_sitemap_file(filename, content)
+            log.info("Generated %s with %d URL(s)", filename, len(urls))
+            return
+        stem = filename[: -len(".xml")]
+        index_entries = []
+        for start in range(0, len(urls), max_urls):
+            chunk = urls[start : start + max_urls]
+            part_name = f"{stem}-{start // max_urls + 1}.xml"
+            part_content = header + urlset_open + "\n".join(chunk) + "\n" + urlset_close
+            self._write_sitemap_file(part_name, part_content)
+            index_entries.append(
+                "  <sitemap>\n"
+                f"    <loc>{xml_escape(base_url + '/' + part_name)}</loc>\n"
+                "  </sitemap>"
+            )
+        index_content = (
+            header
+            + '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(index_entries)
+            + "\n</sitemapindex>\n"
+        )
+        self._write_sitemap_file(filename, index_content)
+        log.info(
+            "Generated sitemap index %s with %d sitemap(s)",
+            filename,
+            len(index_entries),
+        )
 
     def build(
         self,
@@ -493,7 +725,7 @@ class Builder:
         elif not isinstance(views, list):
             views = [views]
         if not views:
-            views = self.web_pages.keys()
+            views = list(self.web_pages.keys())
         page_count = sum(
             len(self.web_pages[name]["route_vars"])
             if self.web_pages[name]["route_vars"]
@@ -625,6 +857,7 @@ class Builder:
         finally:
             Builder._rendering = previously_rendering
 
+        self._generate_sitemap(views)
         self._generate_robots_txt()
 
     @staticmethod
