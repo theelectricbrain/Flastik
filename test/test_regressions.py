@@ -16,7 +16,15 @@ import sys
 import pytest
 
 import flastik
-from flastik import Builder, Download, Image, cli, collect_static_files, render_template
+from flastik import (
+    Builder,
+    Download,
+    FlastikError,
+    Image,
+    cli,
+    collect_static_files,
+    render_template,
+)
 from flastik.flastik import StaticFile
 
 PACKAGE_PATH = os.path.dirname(os.path.abspath(flastik.__file__))
@@ -458,14 +466,19 @@ def test_sitemap_lists_regular_and_generated_pages_and_updates_robots(tmp_path):
     def post(slug):
         return slug
 
+    @website.route("/notindex.html")
+    def not_index():
+        return "not an index"
+
     website.sitemap("https://example.com/project")
     website.robots()
     dest = tmp_path / "site"
     website.build(dest=str(dest))
     assert _sitemap_locations(dest / "sitemap.xml") == [
-        "https://example.com/project/index.html",
-        "https://example.com/project/posts/one/index.html",
-        "https://example.com/project/posts/two/index.html",
+        "https://example.com/project/",
+        "https://example.com/project/notindex.html",
+        "https://example.com/project/posts/one/",
+        "https://example.com/project/posts/two/",
     ]
     assert (
         "Sitemap: https://example.com/project/sitemap.xml"
@@ -486,15 +499,19 @@ def test_sitemap_filters_metadata_and_url_transform(tmp_path):
     def about():
         return "about"
 
+    seen = []
+
+    def transform(path):
+        seen.append(path)
+        return "/café/?a=1&b=2" if path.startswith("/posts/") else None
+
     website.sitemap(
         "https://example.com",
-        include=["/posts/", "/about.html"],
+        include=["/posts/public/index.html", "/posts/draft/", "/about.html"],
         exclude=["/posts/draft/"],
         priority={"/posts/": 0.5, "/posts/public/index.html": 0.8},
         changefreq={"/posts/": "weekly"},
-        url_transform=lambda path: (
-            "/café/?a=1&b=2" if path.startswith("/posts/") else None
-        ),
+        url_transform=transform,
     )
     dest = tmp_path / "site"
     website.build(dest=str(dest))
@@ -502,6 +519,7 @@ def test_sitemap_filters_metadata_and_url_transform(tmp_path):
     assert _sitemap_locations(dest / "sitemap.xml") == [
         "https://example.com/caf%C3%A9/?a=1&b=2"
     ]
+    assert seen == ["/about.html", "/posts/public/index.html"]
     entry = root.find("sm:url", SITEMAP_NS)
     assert entry.findtext("sm:priority", namespaces=SITEMAP_NS) == "0.8"
     assert entry.findtext("sm:changefreq", namespaces=SITEMAP_NS) == "weekly"
@@ -530,9 +548,7 @@ def test_sitemap_is_opt_in_and_respects_environment(tmp_path):
 
     website.sitemap("https://staging.example.com", environment="staging", enabled=True)
     website.build(dest=str(dest))
-    assert _sitemap_locations(dest / "sitemap.xml") == [
-        "https://staging.example.com/index.html"
-    ]
+    assert _sitemap_locations(dest / "sitemap.xml") == ["https://staging.example.com/"]
 
 
 def test_sitemap_partial_build_excludes_unbuilt_and_stale_pages(tmp_path):
@@ -588,9 +604,7 @@ def test_sitemap_index_and_cleanup_when_the_site_shrinks(tmp_path, monkeypatch):
 
     smaller.sitemap("https://example.com")
     smaller.build(dest=str(dest))
-    assert _sitemap_locations(dest / "sitemap.xml") == [
-        "https://example.com/a/index.html"
-    ]
+    assert _sitemap_locations(dest / "sitemap.xml") == ["https://example.com/a/"]
     assert not (dest / "sitemap-1.xml").exists()
     assert not (dest / "sitemap-2.xml").exists()
     assert (dest / "sitemap-99.xml").read_text() == "manual file"
@@ -617,18 +631,37 @@ def test_sitemap_protocol_url_and_byte_limits(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "base_url", ["/relative", "ftp://example.com", "https://example.com/?q=x"]
+    "base_url",
+    [
+        "/relative",
+        "ftp://example.com",
+        "https://example.com/?q=x",
+        42,
+        "https://[broken",
+        "https://example.com:abc",
+    ],
 )
 def test_sitemap_rejects_invalid_base_urls(base_url):
-    with pytest.raises(ValueError, match="base_url"):
+    with pytest.raises(FlastikError, match="base_url"):
         Builder().sitemap(base_url)
 
 
 @pytest.mark.parametrize(
-    "options", [{"priority": {"/": 1.1}}, {"changefreq": {"/": "sometimes"}}]
+    "options",
+    [
+        {"priority": {"/": 1.1}},
+        {"priority": []},
+        {"changefreq": {"/": "sometimes"}},
+        {"changefreq": {"/": []}},
+        {"include": 0},
+        {"exclude": [3]},
+        {"url_transform": False},
+        {"enabled": "false"},
+        {"environment": []},
+    ],
 )
 def test_sitemap_rejects_invalid_metadata(options):
-    with pytest.raises(ValueError):
+    with pytest.raises(FlastikError):
         Builder().sitemap("https://example.com", **options)
 
 
@@ -643,9 +676,26 @@ def test_sitemap_does_not_overwrite_manual_xml(tmp_path):
     dest = tmp_path / "site"
     dest.mkdir()
     (dest / "sitemap.xml").write_text("manual")
-    with pytest.raises(ValueError, match="unmanaged sitemap"):
+    (dest / "index.html").write_text("old html")
+    (dest / "static").mkdir()
+    (dest / "static" / "stylesheet.css").write_text("old css")
+    (dest / "robots.txt").write_text("old robots")
+    website.robots()
+    before = {
+        p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()
+    }
+    with pytest.raises(FlastikError, match="unmanaged sitemap"):
         website.build(dest=str(dest))
+    after = {
+        p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()
+    }
+    assert before == after
+
+    # Disabled generation (including inherited staging) allows handmade XML.
+    website.robots(environment="staging")
+    website.build(dest=str(dest))
     assert (dest / "sitemap.xml").read_text() == "manual"
+    assert (dest / "index.html").read_text() == "hello"
 
 
 def test_sitemap_cannot_emit_offsite_urls(tmp_path):
@@ -658,7 +708,7 @@ def test_sitemap_cannot_emit_offsite_urls(tmp_path):
     website.sitemap(
         "https://example.com", url_transform=lambda path: "//another.example"
     )
-    with pytest.raises(ValueError, match="site-relative"):
+    with pytest.raises(FlastikError, match="site-relative"):
         website.build(dest=str(tmp_path / "site"))
 
 
@@ -693,8 +743,51 @@ def test_sitemap_preserves_explicit_robots_override_and_encodes_base_path(tmp_pa
     dest = tmp_path / "site"
     website.build(dest=str(dest))
     assert _sitemap_locations(dest / "sitemap.xml") == [
-        "https://xn--exmple-cua.net/%E7%9B%AE%E5%BD%95/index.html"
+        "https://xn--exmple-cua.net/%E7%9B%AE%E5%BD%95/"
     ]
     assert (
         "Sitemap: https://example.com/custom.xml" in (dest / "robots.txt").read_text()
     )
+
+
+def test_flastik_error_imports_are_compatible():
+    from flastik.errors import FlastikError as SharedError
+    from flastik.flastik import FlastikError as LegacyError
+
+    assert FlastikError is SharedError is LegacyError
+
+
+def test_sitemap_keeps_custom_transform_exception(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "hello"
+
+    def transform(path):
+        raise ValueError("custom callback error")
+
+    website.sitemap("https://example.com", url_transform=transform)
+    with pytest.raises(ValueError, match="custom callback error"):
+        website.build(dest=str(tmp_path / "site"))
+
+
+def test_sitemap_late_numbered_conflict_preserves_xml(tmp_path, monkeypatch):
+    import flastik.sitemap as sitemap_module
+
+    monkeypatch.setattr(sitemap_module, "MAX_URLS", 2)
+    website = Builder()
+
+    @website.route("/<string:slug>/", slug=["a", "b", "c"])
+    def page(slug):
+        return slug
+
+    website.sitemap("https://example.com")
+    dest = tmp_path / "site"
+    dest.mkdir()
+    (dest / "sitemap-2.xml").write_text("manual")
+    with pytest.raises(FlastikError, match=r"unmanaged sitemap: sitemap-2.xml"):
+        website.build(dest=str(dest))
+    assert (dest / "sitemap-2.xml").read_text() == "manual"
+    assert not (dest / "sitemap-1.xml").exists()
+    assert not (dest / "sitemap.xml").exists()
