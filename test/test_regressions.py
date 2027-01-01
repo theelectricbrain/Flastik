@@ -791,3 +791,72 @@ def test_sitemap_late_numbered_conflict_preserves_xml(tmp_path, monkeypatch):
     assert (dest / "sitemap-2.xml").read_text() == "manual"
     assert not (dest / "sitemap-1.xml").exists()
     assert not (dest / "sitemap.xml").exists()
+
+
+@pytest.mark.parametrize("directory_filter", ["/drafts", "/drafts/"])
+def test_sitemap_directory_filters_match_path_boundaries(tmp_path, directory_filter):
+    website = Builder()
+
+    @website.route("/drafts/")
+    def drafts():
+        return "drafts"
+
+    @website.route("/drafts/nested/")
+    def nested():
+        return "nested"
+
+    @website.route("/draftsmanship/")
+    def draftsmanship():
+        return "draftsmanship"
+
+    @website.route("/drafts.html")
+    def drafts_file():
+        return "drafts file"
+
+    dest = tmp_path / "site"
+    website.sitemap("https://example.com", exclude=[directory_filter])
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/drafts.html",
+        "https://example.com/draftsmanship/",
+    ]
+
+    website.sitemap("https://example.com", include=[directory_filter])
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/drafts/",
+        "https://example.com/drafts/nested/",
+    ]
+
+    # Exclusions still take precedence, and exact file rules still work.
+    website.sitemap(
+        "https://example.com",
+        include=[directory_filter],
+        exclude=["/drafts/index.html"],
+    )
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == [
+        "https://example.com/drafts/nested/"
+    ]
+
+
+def test_sitemap_empty_include_differs_from_none(tmp_path):
+    website = Builder()
+
+    @website.route("/index.html")
+    def home():
+        return "home"
+
+    website.robots()
+    dest = tmp_path / "site"
+    website.sitemap("https://example.com", include=None, exclude=[])
+    website.build(dest=str(dest))
+    assert _sitemap_locations(dest / "sitemap.xml") == ["https://example.com/"]
+    (dest / "sitemap-99.xml").write_text("manual")
+
+    website.sitemap("https://example.com", include=[])
+    website.build(dest=str(dest))
+    assert not (dest / "sitemap.xml").exists()
+    assert (dest / "sitemap-99.xml").read_text() == "manual"
+    assert "Sitemap:" not in (dest / "robots.txt").read_text()
+    assert (dest / "index.html").read_text() == "home"
