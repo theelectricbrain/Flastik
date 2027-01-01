@@ -200,7 +200,10 @@ website.build()
 By default the sitemap includes every registered HTML page present in the build
 folder, including pages generated from parameterised routes. Partial builds list
 only those registered pages that already exist; abandoned HTML files are not
-listed. A filter ending with `/` matches a directory and its descendants; other
+listed. By default, `/index.html` maps to the deployment root and
+`/about/index.html` to `/about/`; other file names are unchanged. Filters and
+metadata still match the original file path. A filter ending with `/` matches a
+directory and its descendants; other
 filters match a single page. Exclusions always win, and page-specific metadata
 rules override broader directory rules. Priorities range from 0 to 1, and
 change frequencies are `always`, `hourly`, `daily`, `weekly`, `monthly`,
@@ -210,12 +213,11 @@ For custom URLs, pass a `url_transform` callable that receives a site-relative
 file path (such as `/posts/a/index.html`) and returns a site-relative URL path
 (possibly with a query string) or `None` to omit a page. The transformed path
 remains under the configured deployment root, and can be used as an extension
-hook, for example for pretty URLs and pagination:
+hook. It overrides the default directory URLs; for example, to retain explicit
+index file names:
 
 ```python
-website.sitemap(
-    "https://example.com/", url_transform=lambda path: path.removesuffix("index.html")
-)
+website.sitemap("https://example.com/", url_transform=lambda path: path)
 ```
 
 For development or staging builds, use `environment="development"` or
@@ -224,6 +226,8 @@ inherited from `website.robots()` if configured there. To generate a distinct
 staging sitemap, set `enabled=True` with a staging base URL and your chosen
 filters. Set `enabled=False` to disable generation. The generator removes only
 its own obsolete XML files and refuses to overwrite manually created sitemaps.
+An unmanaged `sitemap.xml` is rejected before any page or static file is written
+when generation is enabled. Invalid sitemap configuration raises `FlastikError`.
 When the Sitemap protocol's 50,000-entry or 50 MB limit is exceeded, it writes
 numbered sitemap files and a `sitemap.xml` index. If no registered pages match,
 no sitemap is generated. No network access is needed.
