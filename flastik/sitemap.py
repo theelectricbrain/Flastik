@@ -59,6 +59,11 @@ def _matches(path, rule):
     return path.startswith(rule) if rule.endswith("/") else path == rule
 
 
+def _matches_filter(path, rule):
+    # Match the exact file or a directory boundary, with or without a slash.
+    return path == rule or path.startswith(rule.rstrip("/") + "/")
+
+
 def _rule_value(path, rules):
     # A page-specific rule takes precedence over a directory-wide rule.
     match = max((key for key in rules if _matches(path, key)), key=len, default=None)
@@ -159,7 +164,7 @@ def configure_sitemap(
         raise FlastikError("Sitemap environment must be a string")
     return {
         "base_url": _base_url(base_url),
-        "include": _patterns(include),
+        "include": None if include is None else _patterns(include),
         "exclude": _patterns(exclude),
         "priority": _rules(priority, _priority),
         "changefreq": _rules(changefreq, _frequency),
@@ -211,6 +216,7 @@ def _documents(tag, entries):
 def _page_entries(dest, pages, config):
     root = dest.resolve()
     seen = set()
+    include = config["include"]
     for page in sorted(set(pages)):
         path = Path(page)
         candidate = root / path
@@ -223,11 +229,11 @@ def _page_entries(dest, pages, config):
         ):
             continue
         relative = "/" + path.as_posix()
-        if config["include"] and not any(
-            _matches(relative, p) for p in config["include"]
+        if include is not None and not any(
+            _matches_filter(relative, p) for p in include
         ):
             continue
-        if any(_matches(relative, p) for p in config["exclude"]):
+        if any(_matches_filter(relative, p) for p in config["exclude"]):
             continue
         transform = config["url_transform"]
         if transform is not None:
