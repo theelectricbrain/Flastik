@@ -8,6 +8,8 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from .errors import FlastikError
+
 NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
 MAX_URLS = 50_000
 MAX_BYTES = 52_428_800
@@ -17,8 +19,11 @@ FREQUENCIES = {"always", "hourly", "daily", "weekly", "monthly", "yearly", "neve
 
 def _validate_relative(path):
     if not isinstance(path, str):
-        raise TypeError("Sitemap paths must be strings")
-    parts = urlsplit(path)
+        raise FlastikError("Sitemap paths must be strings")
+    try:
+        parts = urlsplit(path)
+    except ValueError as err:
+        raise FlastikError(f"Invalid site-relative sitemap path: {path!r}") from err
     decoded = unquote(parts.path)
     if (
         parts.scheme
@@ -28,21 +33,26 @@ def _validate_relative(path):
         or ".." in decoded.split("/")
         or any(ord(char) < 32 for char in path)
     ):
-        raise ValueError(f"Invalid site-relative sitemap path: {path!r}")
+        raise FlastikError(f"Invalid site-relative sitemap path: {path!r}")
     return parts
 
 
 def _pattern(path):
     parts = _validate_relative(path)
     if parts.query or not parts.path:
-        raise ValueError(f"Invalid sitemap rule: {path!r}")
+        raise FlastikError(f"Invalid sitemap rule: {path!r}")
     return "/" + parts.path.lstrip("/")
 
 
 def _patterns(paths):
     if isinstance(paths, str):
         paths = [paths]
-    return tuple(_pattern(path) for path in paths or ())
+    if paths is None:
+        return ()
+    try:
+        return tuple(_pattern(path) for path in paths)
+    except TypeError as err:
+        raise FlastikError("Sitemap include/exclude must contain path strings") from err
 
 
 def _matches(path, rule):
@@ -59,15 +69,15 @@ def _priority(value):
     try:
         number = Decimal(str(value))
     except InvalidOperation as err:
-        raise ValueError(f"Invalid sitemap priority: {value!r}") from err
+        raise FlastikError(f"Invalid sitemap priority: {value!r}") from err
     if not number.is_finite() or not Decimal(0) <= number <= Decimal(1):
-        raise ValueError(f"Invalid sitemap priority: {value!r}")
+        raise FlastikError(f"Invalid sitemap priority: {value!r}")
     return format(number, "f")
 
 
 def _frequency(value):
-    if value not in FREQUENCIES:
-        raise ValueError(f"Invalid sitemap change frequency: {value!r}")
+    if not isinstance(value, str) or value not in FREQUENCIES:
+        raise FlastikError(f"Invalid sitemap change frequency: {value!r}")
     return value
 
 
@@ -75,7 +85,7 @@ def _rules(values, validator):
     if values is None:
         return {}
     if not isinstance(values, Mapping):
-        raise TypeError("Sitemap metadata rules must be mappings")
+        raise FlastikError("Sitemap metadata rules must be mappings")
     return {_pattern(path): validator(value) for path, value in values.items()}
 
 
@@ -87,23 +97,32 @@ def _quoted_url_part(value, safe):
 
 def _base_url(value):
     if not isinstance(value, str):
-        raise TypeError("Sitemap base_url must be a string")
-    parts = urlsplit(value)
+        raise FlastikError("Sitemap base_url must be a string")
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+        host = parts.hostname
+        if host and ":" not in host:
+            host = host.encode("idna").decode("ascii")
+    except ValueError as err:
+        raise FlastikError(
+            "Sitemap base_url must be an absolute HTTP(S) site URL"
+        ) from err
     if (
         parts.scheme not in {"http", "https"}
-        or not parts.hostname
+        or not host
         or parts.username is not None
         or parts.password is not None
         or parts.query
         or parts.fragment
         or any(char.isspace() for char in value)
     ):
-        raise ValueError("Sitemap base_url must be an absolute HTTP(S) site URL")
+        raise FlastikError("Sitemap base_url must be an absolute HTTP(S) site URL")
     _validate_relative(parts.path)
-    host = parts.hostname
-    host = f"[{host}]" if ":" in host else host.encode("idna").decode("ascii")
-    if parts.port is not None:
-        host += f":{parts.port}"
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None:
+        host += f":{port}"
     path = _quoted_url_part(parts.path.rstrip("/") + "/", "/!$&'()*+,;=:@-._~")
     return urlunsplit((parts.scheme, host, path, "", ""))
 
@@ -116,7 +135,7 @@ def _absolute_url(base_url, relative):
     query = _quoted_url_part(parts.query, "!$&'()*+,;=:@/?-._~")
     url = base_url + path + (f"?{query}" if query else "")
     if len(url) >= 2048:
-        raise ValueError(f"Sitemap URL is too long: {url!r}")
+        raise FlastikError(f"Sitemap URL is too long: {url!r}")
     return url
 
 
@@ -133,7 +152,11 @@ def configure_sitemap(
 ):
     """Validate and copy configuration so it cannot leak between builders."""
     if url_transform is not None and not callable(url_transform):
-        raise ValueError("Sitemap url_transform must be callable")
+        raise FlastikError("Sitemap url_transform must be callable")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise FlastikError("Sitemap enabled must be a boolean")
+    if environment is not None and not isinstance(environment, str):
+        raise FlastikError("Sitemap environment must be a string")
     return {
         "base_url": _base_url(base_url),
         "include": _patterns(include),
@@ -174,7 +197,7 @@ def _documents(tag, entries):
     for entry in entries:
         line = entry + b"\n"
         if len(start) + len(end) + len(line) > MAX_BYTES:
-            raise ValueError("A sitemap entry exceeds the XML size limit")
+            raise FlastikError("A sitemap entry exceeds the XML size limit")
         if chunk and (len(chunk) >= MAX_URLS or size + len(line) > MAX_BYTES):
             yield start + b"".join(chunk) + end
             chunk = []
@@ -207,7 +230,12 @@ def _page_entries(dest, pages, config):
         if any(_matches(relative, p) for p in config["exclude"]):
             continue
         transform = config["url_transform"]
-        url_path = transform(relative) if transform else relative
+        if transform is not None:
+            url_path = transform(relative)
+        elif path.name == "index.html":
+            url_path = relative.removesuffix("index.html")
+        else:
+            url_path = relative
         if url_path is None:
             continue
         url = _absolute_url(config["base_url"], url_path)
@@ -222,20 +250,43 @@ def _page_entries(dest, pages, config):
         )
 
 
+def _is_owned_file(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as file:
+        return MARKER in file.read(150)
+
+
 def _owned_files(dest):
     """Only remove or replace files created by this generator."""
-    owned = set()
-    for path in dest.glob("sitemap*.xml"):
-        if (
-            not re.fullmatch(r"sitemap(?:-[1-9]\d*)?\.xml", path.name)
-            or path.is_symlink()
-            or not path.is_file()
-        ):
-            continue
-        with path.open("rb") as file:
-            if MARKER in file.read(150):
-                owned.add(path)
-    return owned
+    return {
+        path
+        for path in dest.glob("sitemap*.xml")
+        if re.fullmatch(r"sitemap(?:-[1-9]\d*)?\.xml", path.name)
+        and _is_owned_file(path)
+    }
+
+
+def _is_enabled(config, environment):
+    enabled = config["enabled"]
+    if enabled is None:
+        return (config["environment"] or environment) not in {
+            "development",
+            "staging",
+        }
+    return enabled
+
+
+def _check_unmanaged(path, is_owned):
+    if (path.exists() or path.is_symlink()) and not is_owned:
+        raise FlastikError(f"Refusing to overwrite an unmanaged sitemap: {path.name}")
+
+
+def check_sitemap_destination(dest, config, environment):
+    """Reject an existing unmanaged sitemap before changing the site."""
+    if _is_enabled(config, environment):
+        path = Path(dest) / "sitemap.xml"
+        _check_unmanaged(path, _is_owned_file(path))
 
 
 def _write_xml(path, data, mode):
@@ -255,13 +306,7 @@ def generate_sitemap(dest, pages, config, environment, mode):
     """Build a sitemap and return its public URL; None when disabled."""
     dest = Path(dest)
     owned = _owned_files(dest)
-    enabled = config["enabled"]
-    if enabled is None:
-        enabled = (config["environment"] or environment) not in {
-            "development",
-            "staging",
-        }
-    if not enabled:
+    if not _is_enabled(config, environment):
         for old in owned:
             old.unlink()
         return None
@@ -285,14 +330,13 @@ def generate_sitemap(dest, pages, config, environment, mode):
         )
         indexes = list(_documents("sitemapindex", entries))
         if len(indexes) != 1:
-            raise ValueError("The sitemap index exceeds the protocol limits")
+            raise FlastikError("The sitemap index exceeds the protocol limits")
         output[index_path] = indexes[0]
 
     # Check all paths before writing anything, especially existing files that
     # may have been created manually by the site owner.
     for path in output:
-        if (path.exists() or path.is_symlink()) and path not in owned:
-            raise ValueError(f"Refusing to overwrite an unmanaged sitemap: {path.name}")
+        _check_unmanaged(path, path in owned)
     for path, data in output.items():
         _write_xml(path, data, mode)
     for old in owned - output.keys():

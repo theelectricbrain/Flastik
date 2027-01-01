@@ -17,19 +17,11 @@ from uuid import uuid4
 from docutils.core import publish_parts
 from jinja2 import Environment, FileSystemLoader
 
-from .sitemap import configure_sitemap, generate_sitemap
+from .errors import FlastikError
+from .sitemap import check_sitemap_destination, configure_sitemap, generate_sitemap
 
 # Standard logging
 log = logging.getLogger(__name__)
-
-
-class FlastikError(Exception):
-    """
-    Raised for every error Flastik reports itself.
-
-    Note: it derives from Exception, so code catching Exception -- as every
-          Flastik release used to require -- keeps working unchanged.
-    """
 
 
 class Builder:
@@ -544,6 +536,12 @@ class Builder:
                 os.makedirs(dest, dir_umask)
             self.dest = dest
         log.info("Website destination: %s", self.dest)
+        if self._sitemap_config is not None:
+            check_sitemap_destination(
+                self.dest,
+                self._sitemap_config,
+                (self._robots_config or {}).get("environment"),
+            )
         if views is None:
             views = []
         elif not isinstance(views, list):
