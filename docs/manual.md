@@ -189,7 +189,7 @@ absolute public URL of the deployment root, which may include a subdirectory:
 website.sitemap(
     "https://example.com/my-site/",
     include=["/posts/", "/pages/"],
-    exclude=["/posts/drafts/"],
+    exclude=["/posts/drafts"],
     priority={"/posts/": 0.8, "/pages/": 0.5},
     changefreq={"/posts/": "daily", "/pages/": "weekly"},
 )
@@ -202,11 +202,14 @@ folder, including pages generated from parameterised routes. Partial builds list
 only those registered pages that already exist; abandoned HTML files are not
 listed. By default, `/index.html` maps to the deployment root and
 `/about/index.html` to `/about/`; other file names are unchanged. Filters and
-metadata still match the original file path. A filter ending with `/` matches a
-directory and its descendants; other
-filters match a single page. Exclusions always win, and page-specific metadata
-rules override broader directory rules. Priorities range from 0 to 1, and
-change frequencies are `always`, `hourly`, `daily`, `weekly`, `monthly`,
+metadata still match the original file path. Include and exclude filters match
+exact file paths or directories, with or without a trailing slash. For example,
+`/drafts` and `/drafts/` match pages under that directory, not `/draftsmanship/`
+or `/drafts.html`. Use `include=None` (the default) to include all registered
+pages, or `include=[]` to include none. Exclusions always win; `exclude=[]`
+excludes nothing. Metadata rules ending in `/` match directories, and
+page-specific metadata rules override broader directory rules. Priorities range
+from 0 to 1, and change frequencies are `always`, `hourly`, `daily`, `weekly`, `monthly`,
 `yearly`, or `never`. The defaults omit optional metadata.
 
 For custom URLs, pass a `url_transform` callable that receives a site-relative
