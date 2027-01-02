@@ -840,6 +840,52 @@ def test_sitemap_directory_filters_match_path_boundaries(tmp_path, directory_fil
     ]
 
 
+@pytest.mark.parametrize("directory", ["/posts", "/posts/"])
+def test_sitemap_metadata_rules_match_directories(tmp_path, directory):
+    from xml.etree import ElementTree
+
+    website = Builder()
+
+    @website.route("/posts/<string:slug>/", slug=["one", "two"])
+    def post(slug):
+        return slug
+
+    @website.route("/posts/news/today/")
+    def news():
+        return "news"
+
+    @website.route("/posts.html")
+    def posts_file():
+        return "posts file"
+
+    @website.route("/postscript/")
+    def postscript():
+        return "postscript"
+
+    website.sitemap(
+        "https://example.com",
+        priority={directory: 0.5, "/posts/news": 0.7, "/posts/two/index.html": 0.9},
+        changefreq={directory: "weekly"},
+    )
+    dest = tmp_path / "site"
+    website.build(dest=str(dest))
+    root = ElementTree.parse(dest / "sitemap.xml").getroot()
+    metadata = {
+        entry.findtext("sm:loc", namespaces=SITEMAP_NS): (
+            entry.findtext("sm:priority", namespaces=SITEMAP_NS),
+            entry.findtext("sm:changefreq", namespaces=SITEMAP_NS),
+        )
+        for entry in root.findall("sm:url", SITEMAP_NS)
+    }
+    assert metadata == {
+        "https://example.com/posts.html": (None, None),
+        "https://example.com/posts/news/today/": ("0.7", "weekly"),
+        "https://example.com/posts/one/": ("0.5", "weekly"),
+        "https://example.com/posts/two/": ("0.9", "weekly"),
+        "https://example.com/postscript/": (None, None),
+    }
+
+
 def test_sitemap_empty_include_differs_from_none(tmp_path):
     website = Builder()
 
