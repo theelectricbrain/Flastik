@@ -17,17 +17,11 @@ from uuid import uuid4
 from docutils.core import publish_parts
 from jinja2 import Environment, FileSystemLoader
 
+from .errors import FlastikError
+from .sitemap import check_sitemap_destination, configure_sitemap, generate_sitemap
+
 # Standard logging
 log = logging.getLogger(__name__)
-
-
-class FlastikError(Exception):
-    """
-    Raised for every error Flastik reports itself.
-
-    Note: it derives from Exception, so code catching Exception -- as every
-          Flastik release used to require -- keeps working unchanged.
-    """
 
 
 class Builder:
@@ -111,6 +105,8 @@ class Builder:
         self.routes = []
         self.current_route = None
         self._robots_config = None
+        self._sitemap_config = None
+        self._sitemap_url = None
         # - Register as the current Builder
         Builder.instance.append(self)
         # - Backend attributes
@@ -384,6 +380,58 @@ class Builder:
             "environment": environment,
         }
 
+    def sitemap(
+        self,
+        base_url,
+        *,
+        include=None,
+        exclude=None,
+        priority=None,
+        changefreq=None,
+        environment=None,
+        enabled=None,
+        url_transform=None,
+    ):
+        """Generate a sitemap on each build. See the sitemap section in the manual."""
+        self._sitemap_config = configure_sitemap(
+            base_url,
+            include=include,
+            exclude=exclude,
+            priority=priority,
+            changefreq=changefreq,
+            environment=environment,
+            enabled=enabled,
+            url_transform=url_transform,
+        )
+
+    def _generate_sitemap(self):
+        self._sitemap_url = None
+        if self._sitemap_config is None:
+            return
+        # The route registry includes regular and parameterised views. The
+        # generator only lists registered files present in the destination,
+        # so partial builds do not advertise pages that have not been built.
+        pages = []
+        for page in self.web_pages.values():
+            pattern = page["route_pattern"]
+            html_name = page["html_name"]
+            if page["route_vars"]:
+                pages.extend(
+                    os.path.join(pattern % values, html_name)
+                    for values in page["route_vars"]
+                )
+            else:
+                pages.append(os.path.join(pattern, html_name))
+        self._sitemap_url = generate_sitemap(
+            self.dest,
+            pages,
+            self._sitemap_config,
+            (self._robots_config or {}).get("environment"),
+            self.html_umask,
+        )
+        if self._sitemap_url:
+            log.info("Generated sitemap.xml")
+
     def _generate_robots_txt(self):
         if self._robots_config is None:
             return
@@ -414,7 +462,7 @@ class Builder:
                     lines.append(f"Allow: {path}")
             lines.append("")
 
-        sitemap = config.get("sitemap")
+        sitemap = config.get("sitemap") or self._sitemap_url
         if sitemap:
             lines.append(f"Sitemap: {sitemap}")
             lines.append("")
@@ -488,6 +536,12 @@ class Builder:
                 os.makedirs(dest, dir_umask)
             self.dest = dest
         log.info("Website destination: %s", self.dest)
+        if self._sitemap_config is not None:
+            check_sitemap_destination(
+                self.dest,
+                self._sitemap_config,
+                (self._robots_config or {}).get("environment"),
+            )
         if views is None:
             views = []
         elif not isinstance(views, list):
@@ -625,6 +679,7 @@ class Builder:
         finally:
             Builder._rendering = previously_rendering
 
+        self._generate_sitemap()
         self._generate_robots_txt()
 
     @staticmethod

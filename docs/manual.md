@@ -180,6 +180,63 @@ Roles:
 
 - Handles the static website's deployment and re-built
 
+## Automatic XML sitemap
+
+Enable XML sitemap generation in your builder before calling `build()`. Use the
+absolute public URL of the deployment root, which may include a subdirectory:
+
+```python
+website.sitemap(
+    "https://example.com/my-site/",
+    include=["/posts/", "/pages/"],
+    exclude=["/posts/drafts"],
+    priority={"/posts/": 0.8, "/pages/": 0.5},
+    changefreq={"/posts/": "daily", "/pages/": "weekly"},
+)
+website.robots()  # optional: link the generated sitemap in robots.txt
+website.build()
+```
+
+By default the sitemap includes every registered HTML page present in the build
+folder, including pages generated from parameterised routes. Partial builds list
+only those registered pages that already exist; abandoned HTML files are not
+listed. By default, `/index.html` maps to the deployment root and
+`/about/index.html` to `/about/`; other file names are unchanged. Filters and
+metadata still match the original file path. Include and exclude filters match
+exact file paths or directories, with or without a trailing slash. For example,
+`/drafts` and `/drafts/` match pages under that directory, not `/draftsmanship/`
+or `/drafts.html`. Use `include=None` (the default) to include all registered
+pages, or `include=[]` to include none. Exclusions always win; `exclude=[]`
+excludes nothing. Metadata rules ending in `/` match directories, and
+page-specific metadata rules override broader directory rules. Priorities range
+from 0 to 1, and change frequencies are `always`, `hourly`, `daily`, `weekly`, `monthly`,
+`yearly`, or `never`. The defaults omit optional metadata.
+
+For custom URLs, pass a `url_transform` callable that receives a site-relative
+file path (such as `/posts/a/index.html`) and returns a site-relative URL path
+(possibly with a query string) or `None` to omit a page. The transformed path
+remains under the configured deployment root, and can be used as an extension
+hook. It overrides the default directory URLs; for example, to retain explicit
+index file names:
+
+```python
+website.sitemap("https://example.com/", url_transform=lambda path: path)
+```
+
+For development or staging builds, use `environment="development"` or
+`environment="staging"` to suppress the sitemap; these environments are also
+inherited from `website.robots()` if configured there. To generate a distinct
+staging sitemap, set `enabled=True` with a staging base URL and your chosen
+filters. Set `enabled=False` to disable generation. The generator removes only
+its own obsolete XML files and refuses to overwrite manually created sitemaps.
+An unmanaged `sitemap.xml` is rejected before any page or static file is written
+when generation is enabled. Invalid sitemap configuration raises `FlastikError`.
+When the Sitemap protocol's 50,000-entry or 50 MB limit is exceeded, it writes
+numbered sitemap files and a `sitemap.xml` index. If no registered pages match,
+no sitemap is generated. No network access is needed.
+A sitemap URL explicitly supplied to `website.robots(sitemap=...)` overrides
+its automatically generated URL.
+
 ## url_for() Environment Method
 
 Flask-lookalike templating function, the url_for is an indexing method designed to facilitate the
