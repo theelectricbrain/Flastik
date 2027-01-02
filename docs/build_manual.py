@@ -1,6 +1,6 @@
 """
 Flastik - A Flask-like Tiny-framework for static websites.
-(c) Copyright 2019-2026. See LICENSE for details.
+(c) Copyright 2019-2027. See LICENSE for details.
 
 Renders docs/manual.md into flastik/README.pdf, the manual shipped inside
 the package and linked from the generated documentation website.
@@ -39,7 +39,7 @@ REPO = os.path.dirname(HERE)
 SOURCE = os.path.join(HERE, "manual.md")
 TARGET = os.path.join(REPO, "flastik", "README.pdf")
 
-COPYRIGHT = "Flastik - Copyright 2019-2026"
+COPYRIGHT = "Flastik - Copyright 2019-2027"
 
 
 def get_version():

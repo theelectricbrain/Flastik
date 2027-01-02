@@ -428,7 +428,7 @@ if __name__ == '__main__':
       {'name': 'home', 'url': "?"},
       {'name': 'test', 'url': 'https://www.surfline.com'},
    ],
-   'footer_link': {'name': 'Flastik - Copyright 2019-2026', 'url': 'https://www.surfline.com'},
+   'footer_link': {'name': 'Flastik - Copyright 2019-2027', 'url': 'https://www.surfline.com'},
    }
 
    img = Image("Default Icon",

@@ -1,6 +1,6 @@
 """
 Flastik - A Flask-like Tiny-framework for static websites.
-(c) Copyright 2019-2026. See LICENSE for details.
+(c) Copyright 2019-2027. See LICENSE for details.
 """
 
 import os
@@ -31,7 +31,7 @@ context = {
         {"name": "test", "url": "https://github.com/theelectricbrain"},
     ],
     "footer_link": {
-        "name": "Flastik - Copyright 2019-2026",
+        "name": "Flastik - Copyright 2019-2027",
         "url": "https://github.com/theelectricbrain",
     },
 }
@@ -152,7 +152,7 @@ and it goes over many lines</p>
 <!-- Footer -->
 <div id="footer">
     <div>
-        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2026</a></div>
+        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2027</a></div>
     </div>
 </div>
 
@@ -226,7 +226,7 @@ cruise_str = """<!DOCTYPE html>
 <!-- Footer -->
 <div id="footer">
     <div>
-        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2026</a></div>
+        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2027</a></div>
     </div>
 </div>
 
@@ -301,7 +301,7 @@ cruise_n_data_str = """<!DOCTYPE html>
 <!-- Footer -->
 <div id="footer">
     <div>
-        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2026</a></div>
+        <div><a href="https://github.com/theelectricbrain">Flastik - Copyright 2019-2027</a></div>
     </div>
 </div>
 

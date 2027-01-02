@@ -1,6 +1,6 @@
 """
 Flastik - A Flask-like Tiny-framework for static websites.
-(c) Copyright 2019-2026. See LICENSE for details.
+(c) Copyright 2019-2027. See LICENSE for details.
 
 Focused regression tests for behaviour the end-to-end build in
 test_flastik.py does not exercise. Each test here stands on its own: the

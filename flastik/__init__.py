@@ -1,10 +1,10 @@
 """
 Flastik - A Flask-like Tiny-framework for static websites.
-(c) Copyright 2019-2026. See LICENSE for details.
+(c) Copyright 2019-2027. See LICENSE for details.
 """
 
 # Meta
-__version__ = "1.0.3"
+__version__ = "1.1.4"
 __description__ = "A Flask-like Tiny-framework for static websites"
 __author__ = "Dr. Thomas Roc"
 __author_email__ = "info@electricbrain.fr"
