@@ -9,13 +9,19 @@ The Markdown subset understood here is deliberately small -- headings
 (# / ##), bullet lists (- ), fenced code blocks (```) and paragraphs --
 because that is all manual.md uses. Run it with:
 
-    pip install reportlab
+    pip install ".[docs]"
     python docs/build_manual.py
+    python docs/build_manual.py --check
 """
 
+import argparse
+import base64
+import contextlib
 import os
 import re
 import sys
+import tempfile
+import zlib
 
 from reportlab import rl_config
 from reportlab.lib.enums import TA_CENTER
@@ -36,22 +42,75 @@ from reportlab.platypus.tableofcontents import TableOfContents
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+PYPROJECT = os.path.join(REPO, "pyproject.toml")
 SOURCE = os.path.join(HERE, "manual.md")
 TARGET = os.path.join(REPO, "flastik", "README.pdf")
 
 COPYRIGHT = "Flastik - Copyright 2019-2027"
 
 
-def get_version():
-    """Reads __version__ out of flastik/__init__.py without importing it."""
-    init_py = os.path.join(REPO, "flastik", "__init__.py")
-    with open(init_py) as f:
-        match = re.search(
-            r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", f.read(), re.MULTILINE
-        )
-    if not match:
-        raise RuntimeError(f"Could not find __version__ in {init_py}")
-    return match.group(1)
+def get_version(pyproject_path=PYPROJECT):
+    """Reads [project].version out of pyproject.toml without importing flastik."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        tomllib = None
+
+    version = None
+    if tomllib is not None:
+        with open(pyproject_path, "rb") as f:
+            data = tomllib.load(f)
+        candidate = data.get("project", {}).get("version")
+        if isinstance(candidate, str) and candidate:
+            version = candidate
+    else:
+        in_project = False
+        with open(pyproject_path, encoding="utf-8") as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    in_project = stripped == "[project]"
+                    continue
+                if in_project:
+                    match = re.match(r'^version\s*=\s*["\']([^"\']+)["\']', stripped)
+                    if match:
+                        version = match.group(1)
+                        break
+
+    if not version:
+        raise RuntimeError(f"Could not find project.version in {pyproject_path}")
+    return version
+
+
+def normalize_pdf(data):
+    """Normalizes a ReportLab PDF for cross-platform up-to-date comparison.
+
+    With rl_config.invariant = 1, all PDF metadata, document IDs, and
+    uncompressed page streams are deterministic. Only zlib FlateDecode byte
+    lengths (and therefore xref offsets) can vary across OS zlib builds, so
+    streams are decompressed and xref offsets stripped before comparison.
+    """
+    body = re.split(rb"\nxref\n", data, maxsplit=1)[0]
+    trailer_match = re.search(rb"\ntrailer\n<<(.*?)>>\nstartxref", data, re.S)
+    trailer = trailer_match.group(1) if trailer_match else b""
+
+    def _expand_stream(match):
+        header, stream_bytes = match.group(1), match.group(2)
+        header = re.sub(rb"/Length\s+\d+\s*", b"", header)
+        raw = stream_bytes.strip()
+        if raw.endswith(b"~>"):
+            raw = base64.a85decode(b"<~" + raw, adobe=True)
+        with contextlib.suppress(zlib.error):
+            raw = zlib.decompress(raw)
+        return header + b"stream\n" + raw + b"\nendstream"
+
+    body = re.sub(
+        rb"(<<[^>]*?>>\s*)stream\n(.*?)endstream",
+        _expand_stream,
+        body,
+        flags=re.S,
+    )
+    return body + b"\n---TRAILER---\n" + trailer
 
 
 def make_styles():
@@ -218,20 +277,20 @@ def decorate(canvas, doc):
     canvas.restoreState()
 
 
-def build():
+def build(target=TARGET, pyproject_path=PYPROJECT, source=SOURCE):
     # Suppresses the embedded timestamp and random document id, so that
-    # rebuilding unchanged sources produces a byte-identical PDF instead of
+    # rebuilding unchanged sources produces a deterministic PDF instead of
     # a spurious binary diff in git.
     rl_config.invariant = 1
 
-    with open(SOURCE) as f:
+    with open(source, encoding="utf-8") as f:
         markdown = f.read()
 
-    version = get_version()
+    version = get_version(pyproject_path)
     styles = make_styles()
 
     doc = ManualTemplate(
-        TARGET,
+        target,
         pagesize=letter,
         leftMargin=inch,
         rightMargin=inch,
@@ -274,8 +333,57 @@ def build():
     story.extend(parse(markdown, styles))
 
     doc.multiBuild(story)
+    return version
+
+
+def check(target=TARGET, pyproject_path=PYPROJECT, source=SOURCE):
+    """Checks whether target matches a fresh build of the manual."""
+    if not os.path.isfile(target):
+        print(
+            f"{target} is missing. Run 'python docs/build_manual.py' to generate it.",
+            file=sys.stderr,
+        )
+        return 1
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        fresh_path = os.path.join(tmpdir, "README.pdf")
+        version = build(target=fresh_path, pyproject_path=pyproject_path, source=source)
+        with open(fresh_path, "rb") as f:
+            fresh_bytes = f.read()
+
+    with open(target, "rb") as f:
+        existing_bytes = f.read()
+
+    if normalize_pdf(existing_bytes) != normalize_pdf(fresh_bytes):
+        print(
+            f"{target} is out of date. Run 'python docs/build_manual.py' "
+            "and commit the updated file.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"{target} is up to date (version {version})")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Build or verify flastik/README.pdf from docs/manual.md."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify that flastik/README.pdf matches a fresh build without modifying it.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.check:
+        return check()
+
+    version = build()
     print(f"Wrote {TARGET} (version {version})")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(build())
+    sys.exit(main())

@@ -34,6 +34,29 @@ line in order to have access to more detailed documentation.
 Similarly, to start up a new flastik project, run `flastik 
 --create_project ${PROJECT_NAME}` from a command line.
 
+## Releasing
+Releases are automated via `.github/workflows/release.yml` whenever `version`
+in `pyproject.toml` is bumped on `master`:
+
+1. Update `version` in `pyproject.toml` to a valid PEP 440 version higher than
+   the latest `v*` tag (for example `1.1.5`).
+2. Rebuild the bundled PDF manual so its cover matches the new version:
+   ```bash
+   pip install ".[docs]"
+   python docs/build_manual.py
+   ```
+3. Commit `pyproject.toml` and `flastik/README.pdf` and open a pull request
+   against `master`. Pull request checks verify that any version bump is valid
+   and higher than the latest tag, and that `flastik/README.pdf` is up to date.
+4. Once the pull request is merged into `master`, the Release workflow runs the
+   full test matrix, builds the sdist and wheel, validates them with
+   `twine check` and a wheel smoke test, creates tag `v<version>`, and publishes
+   a GitHub Release with generated release notes and the built distribution
+   files attached.
+
+Merges that do not change `version` (or where tag `v<version>` already exists)
+do not create a release.
+
 ## License
 Flastik is distributed under the GNU GPLv3 License (see LICENSE) and
 Bootstrap under the MIT License (see [Bootstrap License](./flastik/bootstrap/BOOTSTRAP_LICENSE)).
