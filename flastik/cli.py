@@ -1,6 +1,6 @@
 """
 Flastik - A Flask-like Tiny-framework for static websites.
-(c) Copyright 2019-2026. See LICENSE for details.
+(c) Copyright 2019-2027. See LICENSE for details.
 """
 
 import logging
@@ -138,7 +138,7 @@ def build_doc(doc_path):
         "project_name": "Flastik",
         "project_url": "https://github.com/theelectricbrain",
         "footer_link": {
-            "name": "Powered by Flastik - Copyright 2019-2026",
+            "name": "Powered by Flastik - Copyright 2019-2027",
             "url": "https://github.com/theelectricbrain",
         },
     }
@@ -234,7 +234,7 @@ if __name__ == "__main__":
     context = dict(
         project_name=os.path.basename(os.getcwd()),
         footer_link={
-            'name': 'Flastik - Copyright 2019-2026',
+            'name': 'Flastik - Copyright 2019-2027',
             'url': 'https://github.com/theelectricbrain'},
     )
 
