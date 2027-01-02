@@ -200,17 +200,20 @@ website.build()
 By default the sitemap includes every registered HTML page present in the build
 folder, including pages generated from parameterised routes. Partial builds list
 only those registered pages that already exist; abandoned HTML files are not
-listed. By default, `/index.html` maps to the deployment root and
-`/about/index.html` to `/about/`; other file names are unchanged. Filters and
-metadata still match the original file path. Include and exclude filters match
-exact file paths or directories, with or without a trailing slash. For example,
-`/drafts` and `/drafts/` match pages under that directory, not `/draftsmanship/`
-or `/drafts.html`. Use `include=None` (the default) to include all registered
+listed. A registered error page such as `/404.html` is listed like any other
+page, so leave it out with `exclude=["/404.html"]`. By default, `/index.html`
+maps to the deployment root and `/about/index.html` to `/about/`; other file
+names are unchanged.
+
+Filters and metadata rules match the original file path, either an exact file or
+a directory, with or without a trailing slash. For example, `/drafts` and
+`/drafts/` match pages under that directory, not `/draftsmanship/` or
+`/drafts.html`. Use `include=None` (the default) to include all registered
 pages, or `include=[]` to include none. Exclusions always win; `exclude=[]`
-excludes nothing. Metadata rules ending in `/` match directories, and
-page-specific metadata rules override broader directory rules. Priorities range
-from 0 to 1, and change frequencies are `always`, `hourly`, `daily`, `weekly`, `monthly`,
-`yearly`, or `never`. The defaults omit optional metadata.
+excludes nothing. The most specific metadata rule wins, so a page rule overrides
+the rule for its directory. Priorities range from 0 to 1, and change frequencies
+are `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, or `never`. The
+defaults omit optional metadata.
 
 For custom URLs, pass a `url_transform` callable that receives a site-relative
 file path (such as `/posts/a/index.html`) and returns a site-relative URL path
